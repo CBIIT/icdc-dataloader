@@ -34,6 +34,7 @@ MAX = 'maximum'
 EX_MIN = 'exclusiveMinimum'
 EX_MAX = 'exclusiveMaximum'
 DESCRIPTION = 'Desc'
+PATTERN = 'pattern'
 
 
 def is_parent_pointer(field_name):
@@ -333,6 +334,14 @@ class ICDC_Schema:
                 return {PROP_TYPE: DEFAULT_TYPE, ENUM: enum}
             else:
                 return None
+        elif isinstance(item_type, dict):
+            if VALUE_TYPE in item_type:
+                return {PROP_TYPE: self.map_type(item_type[VALUE_TYPE])}
+            if PROP_ENUM in item_type:
+                return self._get_item_type(item_type[PROP_ENUM])
+            if PATTERN in item_type:
+                return {PROP_TYPE: DEFAULT_TYPE, PATTERN: item_type[PATTERN]}
+            return {PROP_TYPE: DEFAULT_TYPE}
         else:
             self.log.error(f"{item_type} is not a scala or Enum!")
             return None
@@ -553,7 +562,8 @@ class ICDC_Schema:
                 return False, wrong_type
         elif model_type[PROP_TYPE] == 'Array':
             for item in self.get_list_values(str_value):
-                if ENUM in model_type[ITEM_TYPE] and not skip_permissive_values_validation:
+                item_type = model_type.get(ITEM_TYPE)
+                if item_type and ENUM in item_type and not skip_permissive_values_validation:
                     validation_result, error_type = self._validate_type(model_type[ITEM_TYPE], item)
                     if not validation_result:
                         return False, (item, error_type)
