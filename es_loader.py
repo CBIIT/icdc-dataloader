@@ -9,6 +9,7 @@ from elasticsearch.helpers import streaming_bulk
 from requests_aws4auth import AWS4Auth
 from botocore.session import Session
 from neo4j import GraphDatabase
+from icdc_jbrowse_reference import load_reference_index
 
 from bento.common.utils import get_logger, print_config
 from icdc_schema import ICDC_Schema, PROPERTIES, ENUM, PROP_ENUM, PROP_TYPE, REQUIRED, DESCRIPTION
@@ -16,6 +17,15 @@ from props import Props
 
 logger = get_logger('ESLoader')
 OPENSEARCH_DATA = 'opensearch_data'
+
+
+def _run_reference_index(loader, definition, summary, *, endpoint, catalog_location):
+    source_index = definition.get('source_index', 'files')
+    if summary.get(source_index) == 'ERROR!':
+        raise ValueError('Source files load failed; reference scan skipped')
+    return load_reference_index(
+        loader, definition, endpoint=endpoint, catalog_location=catalog_location,
+    )
 
 
 class ESLoader:
@@ -242,11 +252,31 @@ def main():
         loader.read_model(config['model_files'], config['prop_file'])
         load_model = True
 
+    jbrowse_config = config.get('jbrowse') or {}
+    file_service_api = (
+            os.getenv('FILE_SERVICE_API')
+            or jbrowse_config.get('file_service_api')
+            or config.get('file_service_api')
+        )
+    catalog_location = (
+            jbrowse_config.get('reference_catalog_file')
+            or jbrowse_config.get('reference_catalog_url')
+            or config.get('reference_catalog_file')
+            or config.get('reference_catalog_url')
+        )
+
     summary = {}
     for index in indices:
         index_name = index.get('index_name')
         summary[index_name] = "ERROR!"
         logger.info(f'Begin loading index: "{index_name}"')
+
+        if index.get('type') == 'reference':
+            summary[index_name] = _run_reference_index(
+                loader, index, summary, endpoint=file_service_api, catalog_location=catalog_location,
+            )
+            continue
+
         if 'type' not in index or index['type'] == 'neo4j':
             cypher_queries = index.get('cypher_queries')
             cypher_query = index.get('cypher_query')

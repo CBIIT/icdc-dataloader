@@ -8,3 +8,4 @@ requests_aws4auth
 pandas
 xlsxwriter
 prefect
+icdc-jbrowse-reference @ git+https://github.com/CBIIT/bento-icdc-shared-packages.git@f9d993c4a0b8005396d8d3b59a08944565e137a9#subdirectory=packages/icdc-jbrowse-reference
