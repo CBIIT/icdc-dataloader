@@ -4,6 +4,9 @@ Config:
   neo4j_password: "{{ neo4j_password }}"
   es_host: {{ es_host }}
   about_file: {{ about_file }}
+  jbrowse:
+    file_service_api: {{ file_service_api }} 
+    reference_catalog_url: {{reference_catalog_url}}
   model_files:
     - {{ model_file1 }}
     - {{ model_file2 }}

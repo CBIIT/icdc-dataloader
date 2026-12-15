@@ -10,12 +10,19 @@ from requests_aws4auth import AWS4Auth
 from botocore.session import Session
 from neo4j import GraphDatabase
 from icdc_jbrowse_reference import load_reference_index
+from icdc_jbrowse_reference.canonical_reference import MissingCatalogError
+from icdc_jbrowse_reference.reference_loader import (
+    reference_catalog_from_definition,
+    resolve_reference_catalog,
+)
 
 from bento.common.utils import get_logger, print_config
 from icdc_schema import ICDC_Schema, PROPERTIES, ENUM, PROP_ENUM, PROP_TYPE, REQUIRED, DESCRIPTION
 from props import Props
 
 logger = get_logger('ESLoader')
+# Surface per-study reference progress and failures from the shared package.
+get_logger('icdc_jbrowse_reference')
 OPENSEARCH_DATA = 'opensearch_data'
 
 
@@ -235,6 +242,13 @@ def main():
     config = yaml.safe_load(args.config_file)['Config']
     indices = yaml.safe_load(args.indices_file)['Indices']
     print_config(logger, config)
+    catalog_location = None
+    catalog_error = None
+    if any(index.get('type') == 'reference' for index in indices):
+        try:
+            catalog_location = resolve_reference_catalog(config)
+        except MissingCatalogError as error:
+            catalog_error = str(error)
 
     neo4j_driver = GraphDatabase.driver(
         config['neo4j_uri'],
@@ -258,13 +272,6 @@ def main():
             or jbrowse_config.get('file_service_api')
             or config.get('file_service_api')
         )
-    catalog_location = (
-            jbrowse_config.get('reference_catalog_file')
-            or jbrowse_config.get('reference_catalog_url')
-            or config.get('reference_catalog_file')
-            or config.get('reference_catalog_url')
-        )
-
     summary = {}
     for index in indices:
         index_name = index.get('index_name')
@@ -272,8 +279,17 @@ def main():
         logger.info(f'Begin loading index: "{index_name}"')
 
         if index.get('type') == 'reference':
+            location = catalog_location or reference_catalog_from_definition(index)
+            if catalog_error or not location:
+                reason = catalog_error or (
+                    'Configure reference_catalog_manifest_url, reference_catalog_url, '
+                    'or reference_catalog_file'
+                )
+                logger.warning('Skipping "%s": %s', index_name, reason)
+                summary[index_name] = 'Skipped: missing reference catalog'
+                continue
             summary[index_name] = _run_reference_index(
-                loader, index, summary, endpoint=file_service_api, catalog_location=catalog_location,
+                loader, index, summary, endpoint=file_service_api, catalog_location=location,
             )
             continue
 
