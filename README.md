@@ -21,3 +21,35 @@ The NCI ICDC/CTDC Data Loader includes multiple data loading modules:
 -   **Model Converter**
     -   The Model Converter uses a combination of YAML format schema files, a YAML formatted properties files, and a GraphQL formatted queries file to generate a GraphQL formatted schema.
     -   [Model Converter Documentation](docs/model-converter.md)
+
+## Load OpenSearch indexes locally
+`es_loader.py` rebuilds the configured indexes, including the JBrowse
+`reference` index, from data already in Neo4j. It uses the backend's index
+definitions and [`config/es_loader.local.yml`](config/es_loader.local.yml),
+which targets the local Docker Neo4j (`7688`) and OpenSearch (`9202`) services.
+For JBrowse, `Config.jbrowse.reference_catalog_manifest_url` points to
+`current.yml`. The manifest's `catalog_url` may point to a raw GitHub branch
+URL or a specific commit. You can also configure a direct
+`reference_catalog_url` or a local `reference_catalog_file` without a manifest.
+If no catalog is configured, or the configured manifest has no `catalog_url`,
+the loader warns and skips the `reference` index while loading other indexes.
+If catalog resolution or reference indexing fails, the loader logs the error,
+marks `reference` as `ERROR!` in the summary, and continues with the other
+indexes. A reference rebuild loads a staging index and atomically publishes it
+as the `reference` alias when complete, removing summaries for studies or file
+formats no longer present. The existing index stays available if staging fails.
+If the source files load fails or the source index is missing, the reference
+rebuild does not start.
+
+When this project is checked out under `apps/` in `bento-icdc-shared-packages`,
+run from this project root:
+
+```bash
+python es_loader.py \
+  ../bento-icdc-backend/src/main/resources/yaml/es_indices_icdc.yml \
+  config/es_loader.local.yml
+```
+
+This recreates the indexes it manages. For a deployed service, pass that
+environment's index definitions and a config with its Neo4j, OpenSearch,
+and file service settings.
