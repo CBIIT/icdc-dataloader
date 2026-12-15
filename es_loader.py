@@ -4,9 +4,7 @@ import argparse
 import os
 import yaml
 import re
-from uuid import uuid4
 from elasticsearch import Elasticsearch, RequestsHttpConnection
-from elasticsearch.exceptions import ElasticsearchException
 from elasticsearch.helpers import streaming_bulk
 from requests_aws4auth import AWS4Auth
 from botocore.session import Session
@@ -15,7 +13,6 @@ from icdc_jbrowse_reference import load_reference_index
 from icdc_jbrowse_reference.canonical_reference import MissingCatalogError
 from icdc_jbrowse_reference.reference_loader import (
     reference_catalog_from_definition,
-    resolve_file_service_api,
     resolve_reference_catalog,
 )
 
@@ -29,62 +26,13 @@ get_logger('icdc_jbrowse_reference')
 OPENSEARCH_DATA = 'opensearch_data'
 
 
-def _run_reference_index(loader, definition, summary, *, config, catalog_location):
+def _run_reference_index(loader, definition, summary, *, endpoint, catalog_location):
     source_index = definition.get('source_index', 'files')
     if summary.get(source_index) == 'ERROR!':
         raise ValueError('Source files load failed; reference scan skipped')
-    index_name = definition.get('index_name')
-    if (
-        not isinstance(index_name, str)
-        or not re.fullmatch(r'[a-z0-9.][a-z0-9_.-]*', index_name)
-        or index_name in ('.', '..')
-    ):
-        raise ValueError('Reference target must be a concrete index name')
-    if index_name == source_index:
-        raise ValueError('Reference target and files source indexes must differ')
-    endpoint = resolve_file_service_api(config)
-    if not loader.es_client.indices.exists(index=source_index):
-        raise ValueError('Source files index is missing; load it first')
-
-    staging_index = f'reference-build-{uuid4().hex}'
-    published = False
-    cutover_attempted = False
-    try:
-        counts = load_reference_index(
-            loader, {**definition, 'index_name': staging_index},
-            endpoint=endpoint, catalog_location=catalog_location,
-        )
-        actions = []
-        if loader.es_client.indices.exists_alias(name=index_name):
-            old_indices = loader.es_client.indices.get_alias(name=index_name)
-            actions.extend(
-                {'remove_index': {'index': old_index}}
-                for old_index in old_indices
-            )
-        elif loader.es_client.indices.exists(index=index_name):
-            actions.append({'remove_index': {'index': index_name}})
-        actions.append({'add': {'index': staging_index, 'alias': index_name}})
-        cutover_attempted = True
-        loader.es_client.indices.update_aliases(body={'actions': actions})
-        published = True
-        logger.info('Published reference index "%s" from staging index', index_name)
-        return counts
-    finally:
-        if not published and not cutover_attempted:
-            try:
-                if loader.es_client.indices.exists(index=staging_index):
-                    loader.es_client.indices.delete(
-                        index=staging_index, ignore_unavailable=True
-                    )
-            except ElasticsearchException as error:
-                logger.error('Could not remove staging index "%s": %s', staging_index, error)
-        elif not published:
-            logger.warning(
-                'Alias cutover for "%s" failed; retaining staging index "%s" '
-                'because the cutover result may be uncertain',
-                index_name,
-                staging_index,
-            )
+    return load_reference_index(
+        loader, definition, endpoint=endpoint, catalog_location=catalog_location,
+    )
 
 
 class ESLoader:
@@ -295,15 +243,12 @@ def main():
     indices = yaml.safe_load(args.indices_file)['Indices']
     print_config(logger, config)
     catalog_location = None
-    missing_catalog = None
-    catalog_failure = None
+    catalog_error = None
     if any(index.get('type') == 'reference' for index in indices):
         try:
             catalog_location = resolve_reference_catalog(config)
         except MissingCatalogError as error:
-            missing_catalog = str(error)
-        except (OSError, ValueError, yaml.YAMLError) as error:
-            catalog_failure = error
+            catalog_error = str(error)
 
     neo4j_driver = GraphDatabase.driver(
         config['neo4j_uri'],
@@ -321,6 +266,12 @@ def main():
         loader.read_model(config['model_files'], config['prop_file'])
         load_model = True
 
+    jbrowse_config = config.get('jbrowse') or {}
+    file_service_api = (
+            os.getenv('FILE_SERVICE_API')
+            or jbrowse_config.get('file_service_api')
+            or config.get('file_service_api')
+        )
     summary = {}
     for index in indices:
         index_name = index.get('index_name')
@@ -328,24 +279,18 @@ def main():
         logger.info(f'Begin loading index: "{index_name}"')
 
         if index.get('type') == 'reference':
-            if catalog_failure is not None:
-                logger.error('Could not resolve the catalog for "%s": %s', index_name, catalog_failure)
-                continue
             location = catalog_location or reference_catalog_from_definition(index)
-            if missing_catalog or not location:
-                reason = missing_catalog or (
+            if catalog_error or not location:
+                reason = catalog_error or (
                     'Configure reference_catalog_manifest_url, reference_catalog_url, '
                     'or reference_catalog_file'
                 )
                 logger.warning('Skipping "%s": %s', index_name, reason)
                 summary[index_name] = 'Skipped: missing reference catalog'
                 continue
-            try:
-                summary[index_name] = _run_reference_index(
-                    loader, index, summary, config=config, catalog_location=location,
-                )
-            except (ElasticsearchException, OSError, ValueError, yaml.YAMLError) as error:
-                logger.error('Could not load reference index "%s": %s', index_name, error)
+            summary[index_name] = _run_reference_index(
+                loader, index, summary, endpoint=file_service_api, catalog_location=location,
+            )
             continue
 
         if 'type' not in index or index['type'] == 'neo4j':
